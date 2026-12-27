@@ -1,0 +1,99 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.9'}
+      - run: |
+          mkdir -p app/src/main/java/my/reader
+          cat > settings.gradle <<'E'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          E
+          cat > app/build.gradle <<'E'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+            namespace 'my.reader'
+            compileSdk 35
+            defaultConfig { applicationId 'my.reader'; minSdk 29; targetSdk 34; versionCode 2; versionName '2.0' }
+          }
+          E
+          cat > app/src/main/AndroidManifest.xml <<'E'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="我的网页" android:theme="@android:style/Theme.DeviceDefault.DayNight">
+              <activity android:name=".MainActivity" android:exported="true"
+                android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          E
+          cat > app/src/main/java/my/reader/MainActivity.java <<'E'
+          package my.reader;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.Menu;
+          import android.view.MenuItem;
+          import android.webkit.*;
+          import java.io.*;
+          import java.nio.file.*;
+          public class MainActivity extends Activity {
+            ValueCallback<Uri[]> cb;
+            WebView w;
+            File page;
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              page = new File(getFilesDir(), "page.html");
+              w = new WebView(this);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.setWebChromeClient(new WebChromeClient() {
+                public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> c, FileChooserParams p) {
+                  cb = c;
+                  pick(1);
+                  return true;
+                }
+              });
+              setContentView(w);
+              if (page.exists()) show(); else pick(2);
+            }
+            void pick(int code) {
+              Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+              i.addCategory(Intent.CATEGORY_OPENABLE);
+              i.setType("*/*");
+              startActivityForResult(i, code);
+            }
+            void show() {
+              try {
+                String h = new String(Files.readAllBytes(page.toPath()), "UTF-8");
+                w.loadDataWithBaseURL("https://app.local/", h, "text/html", "utf-8", null);
+              } catch (IOException e) { w.loadData("error", "text/plain", "utf-8"); }
+            }
+            public boolean onCreateOptionsMenu(Menu m) { m.add("换网页"); return true; }
+            public boolean onOptionsItemSelected(MenuItem m) { pick(2); return true; }
+            protected void onActivityResult(int q, int r, Intent d) {
+              if (q == 1) {
+                if (cb != null) cb.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r, d));
+                cb = null;
+              } else if (r == RESULT_OK && d != null) {
+                try (InputStream in = getContentResolver().openInputStream(d.getData())) {
+                  Files.copy(in, page.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                  show();
+                } catch (IOException e) { w.loadData("error", "text/plain", "utf-8"); }
+              }
+            }
+          }
+          E
+          gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: reader-apk, path: app/build/outputs/apk/debug/app-debug.apk}
